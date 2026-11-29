@@ -1,5 +1,8 @@
 import AppKit
 import ApplicationServices
+import os
+
+let tilerLog = Logger(subsystem: "com.tiler.app", category: "live")
 
 struct WindowMover {
     // MARK: - Find window under cursor
@@ -45,8 +48,8 @@ struct WindowMover {
     // MARK: - Move & resize
 
     /// Moves and resizes `window` to `frame` (NSScreen coordinates, bottom-left origin).
-    static func move(_ window: AXUIElement, to frame: CGRect) {
-        let axY = primaryScreenHeight - (frame.minY + frame.height)
+    static func move(_ window: AXUIElement, to frame: CGRect, primaryHeight: CGFloat? = nil) {
+        let axY = (primaryHeight ?? primaryScreenHeight) - (frame.minY + frame.height)
 
         var position = CGPoint(x: frame.minX, y: axY)
         var size = CGSize(width: frame.width, height: frame.height)
@@ -121,5 +124,40 @@ struct WindowMover {
               let parentEl = parent as! AXUIElement? else { return nil }
 
         return windowAncestor(of: parentEl)
+    }
+}
+
+/// Applies window frames off the main thread, newest frame wins. AX calls block
+/// until the target app answers; doing them in the event tap stalls the overlay
+/// and can get the tap disabled for timing out.
+final class LiveMover {
+    private let queue = DispatchQueue(label: "tiler.live-mover", qos: .userInteractive)
+    private let lock = NSLock()
+    private var pending: (window: AXUIElement, frame: CGRect, height: CGFloat)?
+    private var draining = false
+
+    /// Call on the main thread.
+    func move(_ window: AXUIElement, to frame: CGRect) {
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        lock.lock()
+        pending = (window, frame, height)
+        let start = !draining
+        draining = true
+        lock.unlock()
+        guard start else { return }
+
+        queue.async { [self] in
+            while true {
+                lock.lock()
+                guard let job = pending else {
+                    draining = false
+                    lock.unlock()
+                    return
+                }
+                pending = nil
+                lock.unlock()
+                WindowMover.move(job.window, to: job.frame, primaryHeight: job.height)
+            }
+        }
     }
 }
