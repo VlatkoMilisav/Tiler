@@ -23,9 +23,6 @@ class EventMonitor {
     private var lastMovedFrame: CGRect?
     private let mover = LiveMover()
 
-    /// Marks the mouse-up Tiler posts itself, so the tap lets it through.
-    private static let syntheticTag: Int64 = 0x54494C52
-
     init(gridWindowController: GridWindowController) {
         self.grid = gridWindowController
     }
@@ -50,6 +47,7 @@ class EventMonitor {
             callback: { _, type, event, refcon in
                 let monitor = Unmanaged<EventMonitor>.fromOpaque(refcon!).takeUnretainedValue()
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    tilerLog.error("event tap disabled (\(type.rawValue)), re-enabling")
                     if let tap = monitor.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
                     return Unmanaged.passUnretained(event)
                 }
@@ -103,7 +101,10 @@ class EventMonitor {
 
     /// Returns true when the event is consumed and must not reach other apps.
     private func handle(type: CGEventType, event: CGEvent) -> Bool {
-        if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticTag { return false }
+        // NSEvent.mouseLocation goes stale once drags are swallowed; the event's own
+        // location is always current. Quartz is top-left origin, AppKit bottom-left.
+        let point = CGPoint(x: event.location.x,
+                            y: (NSScreen.screens.first?.frame.height ?? 0) - event.location.y)
 
         switch type {
         case .leftMouseDown:
@@ -113,8 +114,7 @@ class EventMonitor {
         case .leftMouseUp:
             if case .gridActive = state {
                 snapAndReset()
-                // The app already got the mouse-up that ended its drag.
-                return true
+                return false
             }
             state = .idle
             capturedWindow = nil
@@ -127,9 +127,9 @@ class EventMonitor {
             guard flags.contains(mod.flags) else { return false }
             switch state {
             case .dragging:
-                activateGrid()
+                activateGrid(at: point)
             case .gridActive:
-                grid.setStartCell(at: NSEvent.mouseLocation)
+                grid.setStartCell(at: point)
             case .idle:
                 break
             }
@@ -137,7 +137,7 @@ class EventMonitor {
 
         case .rightMouseDown:
             guard Settings.activationModifier == .rightClick else { return false }
-            return toggleGrid()
+            return toggleGrid(at: point)
 
         case .keyDown:
             guard Settings.activationModifier == .space,
@@ -147,11 +147,11 @@ class EventMonitor {
                 if case .idle = state { return false }
                 return true
             }
-            return toggleGrid()
+            return toggleGrid(at: point)
 
         case .mouseMoved, .leftMouseDragged:
             guard case .gridActive(let window) = state else { return false }
-            grid.updateEndCell(at: NSEvent.mouseLocation)
+            grid.updateEndCell(at: point)
             if !grid.isConstrained,
                grid.isMultiCellSelection,
                let win = window,
@@ -160,7 +160,8 @@ class EventMonitor {
                 lastMovedFrame = frame
                 mover.move(win, to: frame)
             }
-            // Keep drags away from the app so the window server stops moving the window.
+            // Keep drags away from the app: while the window server is still dragging
+            // the window, it overrides Tiler's frame changes until the mouse comes up.
             return type == .leftMouseDragged
 
         default:
@@ -169,10 +170,10 @@ class EventMonitor {
     }
 
     /// Space / right-click: opens the grid while dragging, closes it while open.
-    private func toggleGrid() -> Bool {
+    private func toggleGrid(at point: CGPoint) -> Bool {
         switch state {
         case .dragging:
-            activateGrid()
+            activateGrid(at: point)
             return true
         case .gridActive:
             grid.hide()
@@ -186,8 +187,7 @@ class EventMonitor {
 
     // MARK: - Private
 
-    private func activateGrid() {
-        let mousePos = NSEvent.mouseLocation
+    private func activateGrid(at mousePos: CGPoint) {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mousePos) }) else { return }
         // Prefer the window under the cursor — this correctly identifies which of
         // multiple same-app windows the user is dragging. Fall back to the
@@ -199,17 +199,6 @@ class EventMonitor {
         grid.setWindowMinSize(minSize)
         grid.setStartCell(at: mousePos)
         state = .gridActive(window: window)
-        endSystemDrag()
-    }
-
-    /// Ends the window server's (or the app's own) title-bar drag. Without this the
-    /// drag keeps moving the window and Tiler's frame changes only stick on release.
-    private func endSystemDrag() {
-        let location = CGEvent(source: nil)?.location ?? .zero
-        guard let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
-                               mouseCursorPosition: location, mouseButton: .left) else { return }
-        up.setIntegerValueField(.eventSourceUserData, value: Self.syntheticTag)
-        up.post(tap: .cgSessionEventTap)
     }
 
     private func frontmostFocusedWindow() -> AXUIElement? {

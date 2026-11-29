@@ -1,5 +1,8 @@
 import AppKit
 import ApplicationServices
+import os
+
+let tilerLog = Logger(subsystem: "com.tiler.app", category: "live")
 
 struct WindowMover {
     // MARK: - Find window under cursor
@@ -153,7 +156,6 @@ final class LiveMover {
                 }
                 pending = nil
                 lock.unlock()
-                AXUIElementSetMessagingTimeout(job.window, 0.25)
                 WindowMover.move(job.window, to: job.frame, primaryHeight: job.height)
             }
         }

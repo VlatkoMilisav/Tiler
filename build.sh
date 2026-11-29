@@ -26,9 +26,15 @@ fi
 cp "Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 
 echo "==> Signing app bundle..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+# Ad-hoc, but identified by bundle id only: the Accessibility grant then
+# survives rebuilds instead of being tied to each build's hash.
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' Resources/Info.plist)"
+codesign --force --deep --sign - --identifier "${BUNDLE_ID}" \
+  -r="designated => identifier \"${BUNDLE_ID}\"" "${APP_BUNDLE}"
 
 echo "==> Installing to ${INSTALL_PATH}..."
+# Replacing the app under a running Tiler can stall its event tap and freeze input.
+pkill -x "${APP_NAME}" 2>/dev/null && sleep 1 || true
 rm -rf "${INSTALL_PATH}"
 cp -r "${APP_BUNDLE}" "${INSTALL_PATH}"
 
