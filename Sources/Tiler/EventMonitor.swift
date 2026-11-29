@@ -22,6 +22,10 @@ class EventMonitor {
     private var capturedWindow: AXUIElement?
     private var lastMovedFrame: CGRect?
     private let mover = LiveMover()
+    private var lastMousePoint: CGPoint?
+
+    /// Marks the mouse-up Tiler posts to end the window server's drag.
+    private static let syntheticTag: Int64 = 0x54494C52
 
     init(gridWindowController: GridWindowController) {
         self.grid = gridWindowController
@@ -101,10 +105,19 @@ class EventMonitor {
 
     /// Returns true when the event is consumed and must not reach other apps.
     private func handle(type: CGEventType, event: CGEvent) -> Bool {
-        // NSEvent.mouseLocation goes stale once drags are swallowed; the event's own
-        // location is always current. Quartz is top-left origin, AppKit bottom-left.
-        let point = CGPoint(x: event.location.x,
-                            y: (NSScreen.screens.first?.frame.height ?? 0) - event.location.y)
+        if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticTag { return false }
+        // NSEvent.mouseLocation goes stale once drags are swallowed, so track the
+        // pointer from mouse events. Key and flag events don't carry a reliable
+        // cursor position (the y axis can come back mirrored), so they use the
+        // last mouse position. Quartz is top-left origin, AppKit bottom-left.
+        switch type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged, .mouseMoved, .rightMouseDown:
+            lastMousePoint = CGPoint(x: event.location.x,
+                                     y: (NSScreen.screens.first?.frame.height ?? 0) - event.location.y)
+        default:
+            break
+        }
+        let point = lastMousePoint ?? NSEvent.mouseLocation
 
         switch type {
         case .leftMouseDown:
@@ -114,7 +127,8 @@ class EventMonitor {
         case .leftMouseUp:
             if case .gridActive = state {
                 snapAndReset()
-                return false
+                // The window server already got Tiler's mouse-up when the grid opened.
+                return true
             }
             state = .idle
             capturedWindow = nil
@@ -199,6 +213,18 @@ class EventMonitor {
         grid.setWindowMinSize(minSize)
         grid.setStartCell(at: mousePos)
         state = .gridActive(window: window)
+        endSystemDrag()
+    }
+
+    /// Ends the title-bar drag when the grid opens. Otherwise the window server
+    /// still owns the drag and, on the real mouse-up, moves the window to where
+    /// the drag would have ended, undoing the snap.
+    private func endSystemDrag() {
+        let location = CGEvent(source: nil)?.location ?? .zero
+        guard let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                               mouseCursorPosition: location, mouseButton: .left) else { return }
+        up.setIntegerValueField(.eventSourceUserData, value: Self.syntheticTag)
+        up.post(tap: .cgSessionEventTap)
     }
 
     private func frontmostFocusedWindow() -> AXUIElement? {
